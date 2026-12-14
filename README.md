@@ -11,9 +11,11 @@ Use Home Assistant 2026.11 or newer and an administrator account. The integratio
 1. **Start the engine.** On Home Assistant OS, open **Settings → Apps → App store → Repositories** and add `https://github.com/Elijaht-dev/local-forecast-engine#ha-beta`, including the branch suffix. Install **Local Forecast Engine** and start it. Supervisor builds the app on the first install. For Home Assistant Container, build the engine with Docker Compose, put it on a network shared with Home Assistant, and use its service name when pairing. [Standalone Docker setup](https://github.com/Elijaht-dev/local-forecast-engine/blob/v0.1.0/README.md#standalone-docker)
 2. **Install the integration.** In **Settings → Marketplace**, add `https://github.com/Elijaht-dev/local-forecast` as a custom integration repository, enable **Pre-release**, and select the beta. For a manual install, extract the contents of the release asset `local_forecast.zip` directly into `config/custom_components/local_forecast/`. Restart Home Assistant. [Beta releases and ZIP downloads](https://github.com/Elijaht-dev/local-forecast/releases)
 3. **Pair the engine.** Open **Settings → Devices & services** and accept the discovered **Local Forecast** integration. For a Docker engine, add **Local Forecast** manually. Enter its URL (for example, `http://local-forecast:8099` on a shared Docker network) and the token printed by `docker compose exec local-forecast cat /data/api-token`.
-4. **Run your first forecast.** Open **Forecast Lab** in the sidebar, select a recorded numeric entity, preview its history and save the project. Select **Persistence** and run a forecast immediately. To try a neural model, select **Timestral-5M**, install it in the panel and run it on the same project. **Publish forecast** enables scheduled updates and creates sensors you can add to a dashboard using Home Assistant's Tile card.
+4. **Run your first forecast.** Open **Forecast Lab → Quick analysis**, choose a recorded numeric entity, select **Persistence** and click **Run forecast**. You can also preview its history or compare installed models. To keep the settings, enter a name and click **Save as project**. **Publish forecast** then enables scheduled updates for the project's Home Assistant sensors. To try a neural model, choose **Timestral-5M** in the forecast, install it and run again.
 
 On Raspberry Pi 4, use the built-in baselines with engine v0.1.0. Its PyTorch build cannot run the neural models on that processor. [Engine compatibility notes](https://github.com/Elijaht-dev/local-forecast-engine/releases/tag/v0.1.0)
+
+Use **Saved project** to search by project name, target name, or entity ID. The Lab remembers your workspace when you reload the same browser tab.
 
 ## Dashboard card
 
@@ -24,6 +26,8 @@ Publish a saved project in **Forecast Lab** to display it on a dashboard. The op
 The default forecast is hourly for 48 hours, refreshed every hour, from up to 28 days of history. Preview the target's history to enable 15-minute forecasts when Recorder has at least 32 usable 15-minute observations in the selected window. Eligible sensors can use hourly recorder statistics for older periods. Historical gaps stay missing. A cumulative meter forecasts the energy, water, or other increment per interval.
 
 Use a recorded numeric entity or binary state as an input. For inputs with future values, choose HA hourly weather, an existing Forecast.Solar configuration, or a numeric timestamp/value array in an entity attribute. Choose a historical counterpart for Forecast.Solar or attribute arrays. For weather, the matching recorded attribute is used when available. Use the preview to see which inputs have usable coverage.
+
+The model pickers show installed neural models first, followed by built-in baselines and models available to download. Quick analysis starts with a model that is ready to run. Saved projects keep their configured model.
 
 Models run in the paired engine and use only selected input series. The engine archives predictions at issue time and compares them with later observations. Historical tests reuse archived forecasts where available and label historical-only tests. Compare models over the same observed intervals and choose the model to publish in project settings.
 

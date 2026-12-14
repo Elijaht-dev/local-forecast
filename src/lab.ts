@@ -1,9 +1,10 @@
 import { LitElement, css, html, nothing, type PropertyValues } from "lit";
 import "./chart";
 import "./settings";
+import { modelOptions } from "./model-options";
 import { controls } from "./styles";
 import {
-  errorMessage, initialSettings, type Evaluation, type Forecast, type Hass, type Job, type LabList,
+  entityName, errorMessage, initialSettings, type Evaluation, type Forecast, type Hass, type Job, type LabList,
   type Model, type Preview, type Project, type Scores, type Settings,
 } from "./types";
 
@@ -27,11 +28,10 @@ export class ForecastLab extends LitElement {
     :host { display: block; min-height: 100%; background: var(--primary-background-color, #f4f7fa); }
     header { display: flex; align-items: center; min-height: 56px; gap: 14px; padding: 10px 20px; background: var(--lf-surface); border-bottom: 1px solid var(--lf-border); }
     h1 { font-size: 24px; letter-spacing: -0.02em; }
-    .projects { padding: 14px 24px 16px; border-bottom: 1px solid var(--lf-border); }
+    .projects { display: flex; flex-wrap: wrap; align-items: start; gap: 10px 16px; padding: 12px 20px 14px; border-bottom: 1px solid var(--lf-border); }
+    .projects local-forecast-picker { flex: 1 1 220px; max-width: 36rem; }
+    .projects button { margin-top: 20px; }
     .toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 9px; }
-    .project-row { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; }
-    .project-row button { flex: 1 1 180px; justify-content: start; color: inherit; border-color: var(--lf-border); }
-    .project-row button[aria-pressed=true] { background: color-mix(in srgb, var(--lf-accent) 23%, var(--lf-surface)); border-color: transparent; }
     main { padding: 16px 18px 28px; display: grid; gap: 20px; grid-template-columns: minmax(0, 2.13fr) minmax(295px, 1fr); align-items: start; }
     .workspace { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr); gap: 12px; }
     .project-title { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -61,6 +61,11 @@ export class ForecastLab extends LitElement {
       header, .projects { padding-inline: 14px; }
       .project-title h2 { font-size: 22px; }
     }
+    @media (max-width: 480px) {
+      .projects { align-items: end; }
+      .projects local-forecast-picker { flex-basis: 100%; max-width: none; }
+      .projects button { margin-top: 0; }
+    }
   `];
 
   hass?: Hass;
@@ -82,6 +87,7 @@ export class ForecastLab extends LitElement {
   private loaded = false;
   private quarterHourAvailable?: boolean;
   private timer?: ReturnType<typeof setInterval>;
+  private duplicateProjectNames = new Set<string>();
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -97,10 +103,36 @@ export class ForecastLab extends LitElement {
     if (changed.has("hass") && this.hass && !this.loaded && !this.busy) void this.load();
   }
 
-  private call<T>(operation: string, extra: Record<string, unknown> = {}): Promise<T> {
+  protected willUpdate(changed: PropertyValues): void {
+    if (changed.has("listing")) {
+      const seen = new Set<string>();
+      this.duplicateProjectNames.clear();
+      for (const { settings: { name } } of this.listing.projects) {
+        if (seen.has(name)) this.duplicateProjectNames.add(name);
+        seen.add(name);
+      }
+    }
+  }
+
+  private projectChoice(project: Project) {
+    const { name, target } = project.settings;
+    const detail = new Set([entityName(this.hass, target), target]);
+    if (this.listing.engines.length > 1) {
+      detail.add(this.listing.engines.find(engine => engine.id === project.engine_entry_id)?.name ?? project.engine_entry_id);
+    }
+    if (this.duplicateProjectNames.has(name)) detail.add(project.entity_id ?? project.id);
+    return { id: project.id, name, detail: [...detail].join(" · ") };
+  }
+
+  private get workspaceKey(): string {
+    return `local-forecast:workspace:${this.hass?.user?.id ?? ""}`;
+  }
+
+  private call<T>(operation: string, extra: Record<string, unknown> = {},
+    projectId: string | null = this.selection?.id ?? null): Promise<T> {
     return this.hass!.callWS<T>({
       type: "local_forecast/lab", operation,
-      ...(this.selection ? { project_id: this.selection.id } : {}),
+      ...(projectId ? { project_id: projectId } : {}),
       ...(this.engineId ? { engine_entry_id: this.engineId } : {}),
       ...extra,
     });
@@ -125,12 +157,20 @@ export class ForecastLab extends LitElement {
     this.loaded = true;
     await this.perform("Loading projects", async () => {
       this.listing = await this.call<LabList>("list");
-      await this.select(this.listing.projects[0]);
+      let previous: string | null = null;
+      try { previous = sessionStorage.getItem(this.workspaceKey); } catch { /* Storage is optional. */ }
+      const project = previous === null ? this.listing.projects[0] : this.listing.projects.find(item => item.id === previous);
+      await this.select(project);
     });
   }
 
-  private async loadModels(): Promise<void> {
+  private async loadModels(preferInstalled = false): Promise<void> {
     this.models = this.engineId ? await this.call<Model[]>("models") : [];
+    if (preferInstalled && !this.models.some(model => model.id === this.draft.model && model.installed)) {
+      const ready = this.models.find(model => model.installed && !model.baseline)
+        ?? this.models.find(model => model.installed);
+      if (ready) this.changeDraft({ ...this.draft, model: ready.id });
+    }
   }
 
   private async select(project?: Project): Promise<void> {
@@ -141,11 +181,12 @@ export class ForecastLab extends LitElement {
     this.preview = this.forecast = this.evaluation = this.accuracy = undefined;
     this.quarterHourAvailable = undefined;
     await Promise.all([
-      this.loadModels(),
+      this.loadModels(!project),
       ...(project ? [this.loadAccuracy(), this.call<Evaluation | null>("evaluation").then(result => {
         this.evaluation = result ?? undefined;
       })] : []),
     ]);
+    try { sessionStorage.setItem(this.workspaceKey, project?.id ?? "quick"); } catch { /* Storage is optional. */ }
   }
 
   private async loadAccuracy(): Promise<void> {
@@ -187,7 +228,7 @@ export class ForecastLab extends LitElement {
   private previewHistory(): Promise<void> {
     return this.perform("Reading history", async () => {
       const settings = this.draft;
-      const preview = await this.call<Preview>("preview", { project: { ...settings, name: settings.name || "Preview" } });
+      const preview = await this.call<Preview>("preview", { project: settings });
       if (settings !== this.draft) return;
       this.preview = preview;
       this.quarterHourAvailable = preview.quarter_hour_available;
@@ -198,10 +239,19 @@ export class ForecastLab extends LitElement {
   private changeDraft(next: Settings): void {
     if ((["target", "mode", "solar", "history_days"] as const).some(key => this.draft[key] !== next[key])) {
       this.quarterHourAvailable = undefined;
-      this.preview = this.forecast = undefined;
       next = { ...next, step_minutes: 60 };
     }
+    if ((["target", "mode", "solar", "history_days", "step_minutes", "inputs", "horizon_hours"] as const)
+      .some(key => this.draft[key] !== next[key])) {
+      this.preview = this.forecast = this.evaluation = undefined;
+    }
+    if (this.draft.model !== next.model) this.modelId = next.model;
     this.draft = next;
+  }
+
+  private analyze<T>(operation: "run" | "backtest", options: Record<string, unknown>): Promise<Job<T>> {
+    return this.selection && !this.dirty ? this.call(operation, options)
+      : this.call(operation, { ...options, project: this.draft }, null);
   }
 
   private async waitFor<T>(initial: Job<T>): Promise<T> {
@@ -218,7 +268,7 @@ export class ForecastLab extends LitElement {
 
   private run(): Promise<void> {
     return this.perform("Running forecast", async () => {
-      const job = await this.call<Job<Forecast>>("run", { model: this.modelId });
+      const job = await this.analyze<Forecast>("run", { model: this.modelId });
       this.preview = job.preview;
       this.forecast = await this.waitFor(job);
     });
@@ -232,9 +282,9 @@ export class ForecastLab extends LitElement {
           ? [withInputs, { model: model.id, use_inputs: false }]
           : [withInputs];
       });
-      const job = await this.call<Job<Evaluation>>("backtest", { variants });
+      const job = await this.analyze<Evaluation>("backtest", { variants });
       this.evaluation = await this.waitFor(job);
-      await this.loadAccuracy();
+      if (this.selection && !this.dirty) await this.loadAccuracy();
     });
   }
 
@@ -289,7 +339,7 @@ export class ForecastLab extends LitElement {
 
   private chart() {
     const model = this.models.find(item => item.id === this.modelId);
-    const forecast = this.forecast ?? (this.preview ? undefined : this.selection?.forecast ?? undefined);
+    const forecast = this.forecast ?? (this.preview || this.dirty ? undefined : this.selection?.forecast ?? undefined);
     const data = forecast ?? this.preview;
     const coverage = data?.coverage;
     const unit = data?.unit || "";
@@ -297,9 +347,11 @@ export class ForecastLab extends LitElement {
     return html`<section class="box chart">
       <h3>Forecast</h3>
       <div class="controls">
-        <label>Model<select aria-label="Preview model" .value=${this.modelId} @change=${(event: Event) =>
-          { this.modelId = (event.target as HTMLSelectElement).value; }}>
-          ${this.models.map(item => html`<option value=${item.id} ?selected=${item.id === this.modelId}>${item.label}</option>`)}
+        <label>Forecast model<select aria-label="Preview model" ?disabled=${!!this.busy} .value=${this.modelId} @change=${(event: Event) => {
+          this.modelId = (event.target as HTMLSelectElement).value;
+          if (!this.selection) this.changeDraft({ ...this.draft, model: this.modelId });
+        }}>
+          ${modelOptions(this.models, this.modelId)}
         </select></label>
         <div><span class="label">Data coverage</span>
           ${coverage ? `${coverage.available} / ${coverage.requested} intervals (${ratio}%)` : "Awaiting history"}
@@ -321,7 +373,7 @@ export class ForecastLab extends LitElement {
         .modelLabel=${forecast ? this.modelLabel(forecast.model) : ""}
         .dark=${!!this.hass?.themes?.darkMode}></local-forecast-chart>` :
         html`<div class="empty">${data ? "No recorded data in this window. Try a different interval or entity." :
-          "Preview history or run a saved project to see its forecast."}</div>`}
+          "Choose a target entity, then preview its history or run a forecast."}</div>`}
       ${this.preview?.inputs.length ? html`<details><summary>Input coverage</summary>
         <ul>${this.preview.inputs.map(input => html`<li>${input.name}: ${input.history} historical and ${input.future} future intervals</li>`)}</ul>
       </details>` : nothing}
@@ -350,7 +402,7 @@ export class ForecastLab extends LitElement {
             <td>${percentage(row.wape)}</td><td>${percentage(row.coverage)}</td>
             <td>${amount(row.runtime_seconds, " s")}</td><td>${amount(row.peak_rss_mb, " MiB")}</td>
           </tr>`)}</tbody>
-        </table></div>` : html`<p class="hint muted">Compare installed models and seasonal baselines using the project's recorded history.</p>`}
+        </table></div>` : html`<p class="hint muted">Compare installed models and seasonal baselines using the selected entity’s recorded history.</p>`}
       ${this.accuracy?.count ? html`<p class="hint">Published forecasts · ${this.accuracy.count} scored intervals ·
         MAE ${amount(this.accuracy.mae, this.selection?.forecast?.unit ? " " + this.selection.forecast.unit : "")}</p>` : nothing}
     </section>`;
@@ -362,15 +414,17 @@ export class ForecastLab extends LitElement {
     const installed = this.models.some(model => model.id === this.modelId && model.installed);
     return html`
       <header><ha-menu-button .hass=${this.hass} .narrow=${this.narrow}></ha-menu-button><h1>Forecast Lab</h1></header>
-      <section class="projects">
-        <div class="toolbar"><h3>Projects</h3><button ?disabled=${disabled || !this.listing.engines.length}
-          @click=${() => this.perform("New project", () => this.select())}><ha-icon icon="mdi:plus"></ha-icon>New project</button></div>
-        ${this.listing.projects.length ? html`<div class="project-row">${this.listing.projects.map(project =>
-          html`<button aria-pressed=${selected?.id === project.id} ?disabled=${disabled}
-            @click=${() => this.perform("Opening project", () => this.select(project))}>
-            <ha-icon icon=${project.settings.solar ? "mdi:white-balance-sunny" : "mdi:chart-line"}></ha-icon>
-            ${project.settings.name}</button>`)}</div>` : nothing}
-      </section>
+      ${this.listing.projects.length ? html`<nav class="projects" aria-label="Forecast workspace">
+        <local-forecast-picker label="Saved project" .selection=${selected ? this.projectChoice(selected) : undefined}
+          .getChoices=${() => this.listing.projects.map(project => this.projectChoice(project))}
+          .clearable=${false} .disabled=${disabled} @selection-change=${(event: CustomEvent<string>) => {
+            const project = this.listing.projects.find(item => item.id === event.detail);
+            if (project && project.id !== selected?.id) void this.perform("Opening project", () => this.select(project));
+          }}></local-forecast-picker>
+        <button ?disabled=${disabled || !selected} @click=${() => this.perform("Opening quick analysis", () => this.select())}>
+          <ha-icon icon="mdi:flask-outline"></ha-icon>Quick analysis
+        </button>
+      </nav>` : nothing}
       <main class=${selected ? "" : "draft"}>
         ${!this.listing.engines.length ? html`<div class="box full">
           <h2>Connect a forecasting engine</h2>
@@ -379,18 +433,20 @@ export class ForecastLab extends LitElement {
           ${this.error ? html`<p class="error" role="alert">${this.error}</p>` : nothing}
         </div>` : html`<div class="workspace">
           <div class="toolbar">
-            <div class="project-title"><h2>${selected?.settings.name ?? "New project"}</h2>
+            <div class="project-title"><h2>${selected?.settings.name ?? "Quick analysis"}</h2>
               ${selected ? html`<span class=${`status ${selected.status}`}>${statuses[selected.status] ?? selected.status}</span>` : nothing}
             </div>
             <div class="buttons">
-              <button class="primary" ?disabled=${disabled || !selected || this.dirty || !installed} @click=${this.run}>
+              <button class="primary" ?disabled=${disabled || !this.draft.target || !installed} @click=${this.run}>
                 <ha-icon icon="mdi:play"></ha-icon>Run forecast
               </button>
-              <button ?disabled=${disabled || !selected || this.dirty} @click=${this.compare}>
+              <button ?disabled=${disabled || !this.draft.target || !this.models.some(model => model.installed)} @click=${this.compare}>
                 <ha-icon icon="mdi:scale-balance"></ha-icon>Compare models
               </button>
             </div>
           </div>
+          ${!selected ? html`<p class="muted">Try a forecast or compare models here. Save a project to keep these settings and schedule updates.</p>`
+            : this.dirty ? html`<p class="muted">Runs use your edited settings. Save the project to apply them to scheduled forecasts.</p>` : nothing}
           ${this.error || selected?.error ? html`<p class="notice error" role="alert">${this.error || selected?.error}</p>` : nothing}
           ${this.busy ? html`<div class="notice activity"><span role="status">${this.job?.message || this.busy}…</span>
             ${this.job?.id ? html`<button @click=${async () => {
@@ -417,7 +473,9 @@ export class ForecastLab extends LitElement {
           .quarterHourAvailable=${this.quarterHourAvailable}
           @project-change=${(event: CustomEvent<Settings>) => this.changeDraft(event.detail)}
           @engine-change=${(event: CustomEvent<string>) => this.perform("Connecting to engine", async () => {
-            this.engineId = event.detail; await this.loadModels();
+            this.engineId = event.detail;
+            this.preview = this.forecast = this.evaluation = undefined;
+            await this.loadModels(true);
           })}
           @save-project=${this.save} @preview-project=${this.previewHistory} @delete-project=${this.removeProject}></local-forecast-settings>`}
       </main>
