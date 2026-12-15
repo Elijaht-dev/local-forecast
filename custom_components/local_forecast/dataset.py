@@ -12,6 +12,7 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import EnergyConverter, PowerConverter
 
 from .history import Source, number, read_history, utc
+from .objectives import day_bounds
 from .project import convert, resolve
 
 QUARTER_HOUR = 900
@@ -45,6 +46,12 @@ def source_for(
     unit = state.attributes.get("unit_of_measurement")
     state_class = state.attributes.get("state_class")
     energy = solar and unit in EnergyConverter.VALID_UNITS
+    if mode == "interval":
+        if unit not in {*EnergyConverter.VALID_UNITS, "L", "m³", "mL", "gal"} or (
+            solar and not energy
+        ):
+            raise ValueError("Select interval energy or volume readings")
+        return Source(entity, "Wh" if solar else unit, "interval", binary=binary)
     if mode == "measurement" or (solar and unit in PowerConverter.VALID_UNITS):
         mode = "measurement"
     elif state_class == "total_increasing" or (energy and state_class != "total"):
@@ -203,8 +210,16 @@ async def build_dataset(
     cutoff = history_cutoff(step, recorder.commit_interval)
     start = cutoff - config["history_days"] * 86400
     horizon = config["horizon_hours"] * 3600 // step
+    if config.get("window") == "tomorrow":
+        end = day_bounds(cutoff, hass.config.time_zone)[1]
+        horizon = max(horizon, (end - cutoff + step - 1) // step)
     target = source_for(hass, resolve(hass, config["target"]), config["mode"], config["solar"])
     warnings = []
+    if horizon == 1 and config["model"] == "auto":
+        horizon = 2
+        warnings.append(
+            "Two intervals are needed to compare models before the next interval starts."
+        )
     input_sources = []
     for item in config["inputs"]:
         try:
@@ -265,6 +280,26 @@ async def build_dataset(
     )
     dataset = {
         "project_id": project_id,
+        "confirm_delivery": True,
+        "refresh_minutes": config["refresh_minutes"],
+        "rule": {
+            **{
+                k: config[k]
+                for k in ("weights", "tolerances", "window", "threshold", "direction", "minutes")
+                if k in config
+            },
+            "counter": target.counter,
+        },
+        "missing_inputs": [
+            c["key"]
+            for c, item in zip(covariates, config["inputs"], strict=True)
+            if not any(x is not None for x in c["history"])
+            or (
+                with_future
+                and item["kind"] != "history"
+                and not any(x is not None for x in (c["future"] or []))
+            )
+        ],
         "series_key": identity,
         "config_key": config_key(config),
         "unit": target.unit or "",

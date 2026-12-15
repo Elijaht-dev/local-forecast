@@ -7,10 +7,10 @@ import type { Point } from "./types";
 
 use([LineChart, GridComponent, LegendComponent, MarkLineComponent, TooltipComponent, CanvasRenderer]);
 
-/** Shared by the Lab and the separately distributed card. */
+/** Shared by the Lab and the dashboard card. */
 export class ForecastChart extends LitElement {
   static properties = {
-    actual: {}, points: {}, unit: {}, timezone: {}, cutoff: {}, modelLabel: {},
+    language:{},actual: {}, points: {}, unit: {}, timezone: {}, cutoff: {}, modelLabel: {},
     showBand: { type: Boolean }, dark: { type: Boolean },
   };
 
@@ -21,6 +21,7 @@ export class ForecastChart extends LitElement {
 
   actual: Point[] = [];
   points: Point[] = [];
+  language="en";
   unit = "";
   timezone = "UTC";
   cutoff?: number;
@@ -66,12 +67,15 @@ export class ForecastChart extends LitElement {
     const text = color("--primary-text-color", this.dark ? "#e1e8ed" : "#243039");
     const grid = color("--divider-color", this.dark ? "#46515a" : "#d9e2e9");
     const surface = color("--card-background-color", this.dark ? "#20272d" : "#fff");
-    const measured = "Actual";
-    const forecast = this.modelLabel ? `Forecast (${this.modelLabel})` : "Forecast";
+    const fr=this.language?.startsWith("fr");
+    const measured = fr?"Mesures":"Actual";
+    const prediction=fr?"Prévision":"Forecast";
+    const range=fr?"Intervalle à 80 %":"80% interval";
+    const forecast = this.modelLabel ? `${prediction} (${this.modelLabel})` : prediction;
     const band = this.showBand && this.points.some(point => point.p10 != null && point.p90 != null);
-    const legend = [this.actual.length ? measured : null, this.points.length ? forecast : null, band ? "80% interval" : null]
+    const legend = [this.actual.length ? measured : null, this.points.length ? forecast : null, band ? range : null]
       .filter((item): item is string => item !== null);
-    const date = new Intl.DateTimeFormat(undefined, {
+    const date = new Intl.DateTimeFormat(this.language, {
       timeZone: this.timezone, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
     });
     const series = [];
@@ -85,7 +89,7 @@ export class ForecastChart extends LitElement {
         data: bandPoints(false), symbol: "none", lineStyle: { opacity: 0 },
         tooltip: { show: false }, silent: true, z: 1,
       }, {
-        name: "80% interval", type: "line", stack: "uncertainty", stackStrategy: "all",
+        name: range, type: "line", stack: "uncertainty", stackStrategy: "all",
         data: bandPoints(true), symbol: "none", lineStyle: { opacity: 0 },
         areaStyle: { color: accent, opacity: 0.18 }, itemStyle: { color: accent },
         tooltip: { show: false }, silent: true, z: 1,

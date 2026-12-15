@@ -136,4 +136,4 @@ export class SearchPicker extends LitElement {
   }
 }
 
-customElements.define("local-forecast-picker", SearchPicker);
+if (!customElements.get("local-forecast-picker")) customElements.define("local-forecast-picker", SearchPicker);

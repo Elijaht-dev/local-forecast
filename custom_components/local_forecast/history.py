@@ -61,10 +61,27 @@ def raw_buckets(
         (state.last_updated.timestamp(), source.read(state), state.attributes.get("last_reset"))
         for state in states
     ]
+    if source.mode == "interval":
+        # Each update is an amount for this interval. A missing update is not zero.
+        missing = set()
+        for stamp, value, _ in samples:
+            if start <= stamp < end:
+                index = int(stamp - start) // step
+                if value is None:
+                    missing.add(index)
+                else:
+                    sums[index] += value
+                    coverage[index] += 1
+        return [v if coverage[i] and i not in missing else None for i, v in enumerate(sums)]
     for index, (stamp, value, reset) in enumerate(samples):
         if value is None or stamp >= end:
             continue
         next_stamp = samples[index + 1][0] if index + 1 < len(samples) else end
+        if source.counter and (
+            next_stamp - stamp > step or (index and stamp - samples[index - 1][0] > step)
+        ):
+            # An index delta over several intervals cannot locate individual withdrawals.
+            continue
         if source.counter and index and stamp >= start:
             previous_stamp, previous, previous_reset = samples[index - 1]
             if previous is not None and previous_stamp <= stamp:
@@ -131,6 +148,7 @@ def read_history(
             source.entity_id
             for source, values in result.items()
             if not source.attribute
+            and source.mode != "interval"
             and source.entity_id in meta
             and any(value is None for value in values[(begin - start) // step :])
         }
@@ -147,7 +165,7 @@ def read_history(
         )
         offset = (begin - start) // step
         for source, values in result.items():
-            if source.attribute or source.entity_id not in rows:
+            if source.attribute or source.mode == "interval" or source.entity_id not in rows:
                 continue
             info = meta[source.entity_id][1]
             unit = statistics.get_display_unit(

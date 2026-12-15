@@ -1,6 +1,7 @@
 """Project settings and stable references to HA entities."""
 
 from copy import deepcopy
+from math import isfinite
 
 import probatio as vol
 from homeassistant.core import HomeAssistant, valid_entity_id
@@ -8,6 +9,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util.unit_conversion import EnergyConverter, PowerConverter, TemperatureConverter
 
 from .const import DEFAULT_PROJECT, DOMAIN, MODELS, WEATHER_FIELDS
+from .objectives import OBJECTIVES, RATES
 
 
 def entity_ref(hass: HomeAssistant, value: str, *, required: bool = True) -> str:
@@ -44,6 +46,14 @@ INPUT = vol.Schema(
 )
 PROJECT = vol.Schema(
     {
+        vol.Required("strict"): bool,
+        vol.Required("expert"): bool,
+        vol.Required("weights"): {vol.In(OBJECTIVES): vol.Coerce(float)},
+        vol.Required("tolerances"): {vol.In(OBJECTIVES): vol.Coerce(float)},
+        vol.Required("direction"): vol.In(("above", "below")),
+        vol.Required("threshold"): vol.Any(None, vol.Coerce(float)),
+        vol.Required("minutes"): vol.All(int, vol.Range(min=15, max=10080)),
+        vol.Required("window"): vol.In(("horizon", "tomorrow")),
         vol.Required("name"): vol.All(str, vol.Length(min=1, max=80)),
         vol.Required("target"): str,
         vol.Required("model"): vol.In(MODELS),
@@ -51,7 +61,7 @@ PROJECT = vol.Schema(
         vol.Required("horizon_hours"): vol.All(int, vol.Range(min=1, max=168)),
         vol.Required("history_days"): vol.All(int, vol.Range(min=1, max=90)),
         vol.Required("refresh_minutes"): vol.All(int, vol.Range(min=15, max=1440)),
-        vol.Required("mode"): vol.In(("auto", "measurement", "counter")),
+        vol.Required("mode"): vol.In(("auto", "measurement", "counter", "interval")),
         vol.Required("solar"): bool,
         vol.Required("enabled"): bool,
         vol.Required("inputs"): vol.All([INPUT], vol.Length(max=8)),
@@ -73,6 +83,42 @@ def validate_project(hass: HomeAssistant, raw: dict) -> dict:
             float(target.state)
         except ValueError as error:
             raise ValueError("Select a numeric target entity") from error
+    weights = data["weights"]
+    if not weights or not all(
+        isfinite(x) and x > 0 for x in (*weights.values(), *data["tolerances"].values())
+    ):
+        raise ValueError("Choose positive weights and tolerances")
+    if len(weights) > 1 and (not data["expert"] or not weights.keys() <= data["tolerances"].keys()):
+        raise ValueError("Multiple objectives require expert mode and one tolerance per objective")
+    if data["threshold"] is None and {"crossing", "duration"} & weights.keys():
+        raise ValueError("Enter the threshold in the forecast unit")
+    if data["threshold"] is not None and (
+        not isfinite(data["threshold"])
+        or data["minutes"] % data["step_minutes"]
+        or data["minutes"] > data["horizon_hours"] * 60
+    ):
+        raise ValueError("Use a duration aligned to the interval and within the horizon")
+    if (
+        "total" in weights
+        and target.attributes.get("unit_of_measurement") not in RATES
+        and not data["solar"]
+        and not (
+            data["mode"] in ("counter", "interval")
+            or (
+                data["mode"] == "auto"
+                and target.attributes.get("state_class") in ("total", "total_increasing")
+            )
+        )
+    ):
+        raise ValueError("A total requires a counter or a supported rate")
+    if data["mode"] == "interval" and target.attributes.get("unit_of_measurement") not in {
+        *EnergyConverter.VALID_UNITS,
+        "L",
+        "m³",
+        "mL",
+        "gal",
+    }:
+        raise ValueError("Interval amounts require energy or volume readings")
     if data["solar"]:
         unit = target.attributes.get("unit_of_measurement")
         if unit not in EnergyConverter.VALID_UNITS and unit not in PowerConverter.VALID_UNITS:
@@ -113,6 +159,12 @@ def display_project(hass: HomeAssistant, data: dict) -> dict:
 def convert(value: float, source: str | None, target: str | None) -> float | None:
     if source == target:
         return value
+    for factors in (
+        {"L": 1, "m³": 1000, "mL": 0.001},
+        {"L/h": 1, "m³/h": 1000, "L/min": 60, "L/s": 3600},
+    ):
+        if source in factors and target in factors:
+            return value * factors[source] / factors[target]
     for converter in (PowerConverter, EnergyConverter, TemperatureConverter):
         if source in converter.VALID_UNITS and target in converter.VALID_UNITS:
             return converter.convert(value, source, target)

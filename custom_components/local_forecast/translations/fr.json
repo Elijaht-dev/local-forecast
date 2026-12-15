@@ -1,0 +1,61 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connecter Local Forecast",
+        "description": "Saisissez l’adresse et le jeton du moteur ou confirmez la découverte de l’application dans Appareils et services.",
+        "data": {
+          "url": "Adresse du moteur",
+          "token": "Jeton d’appairage"
+        }
+      },
+      "reconfigure": {
+        "title": "Modifier la connexion",
+        "data": {
+          "url": "Adresse du moteur",
+          "token": "Jeton d’appairage"
+        }
+      },
+      "confirm_app": {
+        "title": "Connecter l’application Local Forecast",
+        "description": "Utiliser le moteur détecté sur cette instance Home Assistant."
+      }
+    },
+    "error": {
+      "incompatible": "Mettez à jour le moteur vers la version adaptative.",
+      "cannot_connect": "Impossible de contacter le moteur local.",
+      "invalid_auth": "Jeton d’appairage refusé.",
+      "different_engine": "Cette adresse correspond à un autre moteur."
+    },
+    "abort": {
+      "already_configured": "Ce moteur est déjà connecté.",
+      "reconfigure_successful": "La connexion a été mise à jour.",
+      "manage_in_lab": "Modifiez ce projet dans Forecast Lab.",
+      "cannot_connect": "Le moteur ne répond pas.",
+      "incompatible": "Mettez à jour le moteur vers la version adaptative.",
+      "invalid_discovery": "Les données de découverte sont incomplètes."
+    }
+  },
+  "services": {
+    "refresh": {
+      "name": "Actualiser la prévision",
+      "description": "Lancer un calcul pour un projet publié.",
+      "fields": {
+        "entity_id": {
+          "name": "Capteur de prévision",
+          "description": "Un capteur du projet."
+        }
+      }
+    },
+    "get_forecast": {
+      "name": "Lire la prévision",
+      "description": "Obtenir la dernière prévision disponible et ses horaires.",
+      "fields": {
+        "entity_id": {
+          "name": "Capteur de prévision",
+          "description": "Un capteur du projet."
+        }
+      }
+    }
+  }
+}

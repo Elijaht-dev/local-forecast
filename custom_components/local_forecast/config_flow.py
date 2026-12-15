@@ -47,7 +47,9 @@ class LocalForecastConfigFlow(ConfigFlow, domain=DOMAIN):
             try:
                 data = await self.connect(user_input)
             except EngineError as error:
-                errors["base"] = "invalid_auth" if error.status == 401 else "cannot_connect"
+                errors["base"] = {401: "invalid_auth", 426: "incompatible"}.get(
+                    error.status, "cannot_connect"
+                )
             else:
                 if previous:
                     if data["engine_id"] != previous.data["engine_id"]:
@@ -73,8 +75,10 @@ class LocalForecastConfigFlow(ConfigFlow, domain=DOMAIN):
             return self.async_abort(reason="invalid_discovery")
         try:
             self.discovered = await self.connect(discovery_info.config)
-        except EngineError:
-            return self.async_abort(reason="cannot_connect")
+        except EngineError as error:
+            return self.async_abort(
+                reason="incompatible" if error.status == 426 else "cannot_connect"
+            )
         await self.async_set_unique_id("engine-" + self.discovered["engine_id"])
         self._abort_if_unique_id_configured()
         return await self.async_step_confirm_app()

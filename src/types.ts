@@ -18,6 +18,14 @@ export interface Input {
 }
 
 export interface Settings {
+  expert: boolean;
+  strict: boolean;
+  weights: Record<string,number>;
+  tolerances: Record<string,number>;
+  threshold: number | null;
+  minutes: number;
+  direction: "above" | "below";
+  window: "horizon" | "tomorrow";
   name: string;
   target: string;
   model: string;
@@ -25,14 +33,15 @@ export interface Settings {
   horizon_hours: number;
   history_days: number;
   refresh_minutes: number;
-  mode: "auto" | "measurement" | "counter";
+  mode: "auto" | "measurement" | "counter" | "interval";
   solar: boolean;
   enabled: boolean;
   inputs: Input[];
 }
 
 export const initialSettings = (): Settings => ({
-  name: "", target: "", model: "timestral-5m", step_minutes: 60, horizon_hours: 48,
+  name: "", target: "", model: "auto", expert:false, strict:false, weights:{curve:1}, tolerances:{},
+  threshold:null, minutes:60, direction:"above", window:"horizon", step_minutes: 60, horizon_hours: 48,
   history_days: 28, refresh_minutes: 60, mode: "auto", solar: false, enabled: false, inputs: [],
 });
 
@@ -62,12 +71,24 @@ export interface Preview {
 
 export interface Forecast extends Omit<Preview, "inputs" | "warnings" | "quarter_hour_available"> {
   model: string;
+  sources?: string[];
+  queue_to_result_seconds?:number;
+  summary?: Summary;
+  nominal?: boolean;
+  reason?: string;
+  adaptation?: {candidate:{model:string; keys:string[]};late?:number;failed?:number;margin?:number;next_trial:number; days?:number; gain?:number; events?:number; last_change?:{at:number;gain:number;days:number}};
   revision: string;
   issued_at: number;
   points: Point[];
 }
 
+export interface Summary {
+  start:number;end:number;complete:boolean; minimum:number|null; maximum:number|null; total:number|null; total_unit:string;
+  crossing?:number|null; duration?:number|null; longest?:number|null; can_start?:boolean|null;
+  event?:string; windows?:{start:number;end:number}[]; peak:number|null;
+}
 export interface Model {
+  compatible?:boolean; estimated_mib?:number; space?:boolean;
   id: string;
   label: string;
   installed: boolean;
@@ -81,6 +102,7 @@ export interface Project {
   id: string;
   engine_entry_id: string;
   entity_id: string | null;
+  previous?:Settings;
   settings: Settings;
   status: string;
   forecast: Forecast | null;
@@ -97,6 +119,11 @@ export interface LabList {
 }
 
 export interface Scores {
+  leads?:{minutes:number;mae:number;count:number}[];
+  objectives?:Record<string,{error:number;contribution:number}>;
+  events?:Record<string,number>;
+  loss?:number|null;
+  evaluated?:number;
   count: number;
   mae: number | null;
   wape: number | null;

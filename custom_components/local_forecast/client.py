@@ -69,7 +69,9 @@ class Engine:
         if (
             not isinstance(result, dict)
             or result.get("api") != 1
+            or not isinstance(result.get("capabilities"), list)
+            or not all(k in result["capabilities"] for k in ("adaptive", "objectives"))
             or not isinstance(result.get("id"), str)
         ):
-            raise EngineError("This engine does not support API v1")
+            raise EngineError("Update Local Forecast Engine to the adaptive version", 426)
         return result

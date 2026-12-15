@@ -95,8 +95,6 @@ async def card_data(hass, connection, msg):
         return
     result = project.public_result()
     result["name"] = project.settings["name"]
-    result["error"] = None  # Administrative diagnostics stay in the Lab.
-    result["warnings"] = []
     if not project.usable:
         result["forecast"] = None
     connection.send_result(msg["id"], result)
@@ -107,8 +105,11 @@ def describe(hass: HomeAssistant, project: Project) -> dict:
         "id": project.id,
         "engine_entry_id": project.entry.data["engine_entry_id"],
         "settings": display_project(hass, project.settings),
+        "previous": display_project(hass, project.entry.data["previous"])
+        if project.entry.data.get("previous")
+        else None,
         "entity_id": er.async_get(hass).async_get_entity_id("sensor", DOMAIN, f"{project.id}_next"),
-        **project.public_result(),
+        **project.public_result(admin=True),
     }
 
 
@@ -151,10 +152,12 @@ async def lab_operation(hass: HomeAssistant, msg: dict, user_id: str):
         if project_id:
             if not project:
                 raise ValueError("Project is not loaded")
+            if config.get("inputs") != project.settings.get("inputs"):
+                await project.engine.request("DELETE", f"/projects/{project.id}/strategy")
             hass.config_entries.async_update_entry(
                 project.entry,
                 title=config["name"],
-                data={**project.entry.data, "project": config},
+                data={**project.entry.data, "project": config, "previous": project.settings},
             )
             if not await hass.config_entries.async_reload(project_id):
                 raise ValueError(
@@ -176,6 +179,7 @@ async def lab_operation(hass: HomeAssistant, msg: dict, user_id: str):
         if not project:
             raise ValueError("Project is not loaded")
         await hass.config_entries.async_remove(project.id)
+        await project.cache.async_remove()
         return None
     if op == "enable":
         if not project:
@@ -234,8 +238,10 @@ async def lab_operation(hass: HomeAssistant, msg: dict, user_id: str):
         config,
         with_future=op == "run" and use_inputs,
     )
-    if project is None and config["step_minutes"] == 15 and (
-        preview["coverage"]["available"] < MIN_QUARTER_HOUR_OBSERVATIONS
+    if (
+        project is None
+        and config["step_minutes"] == 15
+        and (preview["coverage"]["available"] < MIN_QUARTER_HOUR_OBSERVATIONS)
     ):
         raise ValueError(INTERVAL_ERROR)
     if op == "run":
@@ -299,7 +305,7 @@ async def lab_operation(hass: HomeAssistant, msg: dict, user_id: str):
                     vol.Optional("use_inputs", default=True): bool,
                 },
             ],
-            vol.Length(min=1, max=10),
+            vol.Length(min=1, max=16),
         ),
     }
 )

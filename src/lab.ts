@@ -1,5 +1,7 @@
+import { localize } from "./locale";
 import { LitElement, css, html, nothing, type PropertyValues } from "lit";
 import "./chart";
+import { summary } from "./summary";
 import "./settings";
 import { modelOptions } from "./model-options";
 import { controls } from "./styles";
@@ -10,11 +12,12 @@ import {
 
 const statuses: Record<string, string> = {
   paused: "Paused", waiting: "Waiting for forecast", ready: "Published", stale: "Stale", expired: "Expired",
-  error: "Needs attention", running: "Running",
+  fallback:"Fallback", error: "Needs attention", running: "Running",
 };
 const resultStates = new Set(["succeeded", "cancelled", "failed"]);
 
 export class ForecastLab extends LitElement {
+  private t(text:string) { return localize(this.hass?.language,text); }
   static properties = {
     hass: {}, narrow: {}, listing: { state: true }, models: { state: true },
     selection: { state: true }, draft: { state: true }, engineId: { state: true },
@@ -79,7 +82,7 @@ export class ForecastLab extends LitElement {
   private forecast?: Forecast;
   private evaluation?: Evaluation;
   private accuracy?: Scores;
-  private modelId = "timestral-5m";
+  private modelId = "auto";
   private error = "";
   private busy = "";
   private job?: Job<unknown>;
@@ -167,7 +170,7 @@ export class ForecastLab extends LitElement {
   private async loadModels(preferInstalled = false): Promise<void> {
     this.models = this.engineId ? await this.call<Model[]>("models") : [];
     if (preferInstalled && !this.models.some(model => model.id === this.draft.model && model.installed)) {
-      const ready = this.models.find(model => model.installed && !model.baseline)
+      const ready = this.models.find(model => model.installed && (!model.baseline || model.id==="ridge"))
         ?? this.models.find(model => model.installed);
       if (ready) this.changeDraft({ ...this.draft, model: ready.id });
     }
@@ -216,7 +219,7 @@ export class ForecastLab extends LitElement {
         const saved = this.listing.projects.find(project => project.id === id);
         if (saved) {
           await this.select(saved);
-          this.notice = "Project saved.";
+          this.notice = this.t("Project saved.");
           return;
         }
         await new Promise(resolve => setTimeout(resolve, 350));
@@ -241,7 +244,7 @@ export class ForecastLab extends LitElement {
       this.quarterHourAvailable = undefined;
       next = { ...next, step_minutes: 60 };
     }
-    if ((["target", "mode", "solar", "history_days", "step_minutes", "inputs", "horizon_hours"] as const)
+    if ((["target", "mode", "solar", "history_days", "step_minutes", "inputs", "horizon_hours","weights","tolerances","threshold","direction","window","minutes"] as const)
       .some(key => this.draft[key] !== next[key])) {
       this.preview = this.forecast = this.evaluation = undefined;
     }
@@ -276,9 +279,9 @@ export class ForecastLab extends LitElement {
 
   private compare(): Promise<void> {
     return this.perform("Comparing models", async () => {
-      const variants = this.models.filter(model => model.installed).flatMap(model => {
+      const variants = this.models.filter(model => model.installed && model.id !== "auto").flatMap(model => {
         const withInputs = { model: model.id, use_inputs: true };
-        return this.draft.inputs.length && model.id === this.modelId && !model.baseline
+        return this.draft.inputs.length && (model.id === "ridge" || model.id===this.modelId && !model.baseline)
           ? [withInputs, { model: model.id, use_inputs: false }]
           : [withInputs];
       });
@@ -300,8 +303,9 @@ export class ForecastLab extends LitElement {
     return this.perform(this.selection?.settings.enabled ? "Pausing forecast" : "Publishing forecast", async () => {
       this.selection = await this.call<Project>("enable", { enabled: !this.selection!.settings.enabled });
       this.draft = structuredClone(this.selection.settings);
+      this.preview=this.forecast=undefined;
       this.listing = await this.call<LabList>("list");
-      this.notice = this.selection.settings.enabled ? "Scheduled publishing is enabled." : "Scheduled publishing is paused.";
+      this.notice = this.selection.settings.enabled ? this.t("Scheduled publishing is enabled.") : this.t("Scheduled publishing is paused.");
     });
   }
 
@@ -315,7 +319,7 @@ export class ForecastLab extends LitElement {
   }
 
   private modelLabel(id: string): string {
-    return this.models.find(model => model.id === id)?.label ?? id;
+    return this.t(this.models.find(model => model.id === id)?.label ?? id);
   }
 
   private get yaml(): string {
@@ -338,6 +342,7 @@ export class ForecastLab extends LitElement {
   }
 
   private chart() {
+    const fr=this.hass?.language?.startsWith("fr");
     const model = this.models.find(item => item.id === this.modelId);
     const forecast = this.forecast ?? (this.preview || this.dirty ? undefined : this.selection?.forecast ?? undefined);
     const data = forecast ?? this.preview;
@@ -345,36 +350,50 @@ export class ForecastLab extends LitElement {
     const unit = data?.unit || "";
     const ratio = coverage ? Math.round(100 * coverage.available / coverage.requested) : 0;
     return html`<section class="box chart">
-      <h3>Forecast</h3>
+      <h3>${this.forecast?(fr?"Aperçu de la prévision":"Forecast preview"):this.preview?(fr?"Historique":"History"):forecast?(fr?"Prévision publiée":"Published forecast"):(fr?"Prévision":"Forecast")}</h3>
       <div class="controls">
-        <label>Forecast model<select aria-label="Preview model" ?disabled=${!!this.busy} .value=${this.modelId} @change=${(event: Event) => {
+        <label>${this.t("Forecast model")}<select aria-label="Preview model" ?disabled=${!!this.busy} .value=${this.modelId} @change=${(event: Event) => {
           this.modelId = (event.target as HTMLSelectElement).value;
-          if (!this.selection) this.changeDraft({ ...this.draft, model: this.modelId });
+          if (!this.selection && this.draft.expert) this.changeDraft({ ...this.draft, model: this.modelId });
         }}>
-          ${modelOptions(this.models, this.modelId)}
+          ${modelOptions(this.models, this.modelId,this.hass?.language)}
         </select></label>
-        <div><span class="label">Data coverage</span>
-          ${coverage ? `${coverage.available} / ${coverage.requested} intervals (${ratio}%)` : "Awaiting history"}
+        <div><span class="label">${this.t("Data coverage")}</span>
+          ${coverage ? `${coverage.available} / ${coverage.requested} ${fr?"créneaux":"intervals"} (${ratio}%)` : this.t("Awaiting history")}
         </div>
-        ${model && !model.installed ? html`<button ?disabled=${!!this.busy} @click=${() => this.install(model.id)}>
-          Install model · ${model.download_mb} MB
+        ${model && !model.installed ? html`<button ?disabled=${!!this.busy || model.compatible===false || model.space===false} @click=${() => this.install(model.id)}>
+          ${fr?"Installer le modèle":"Install model"} · ${model.download_mb} MB
         </button>` : nothing}
       </div>
-      ${model?.repo && !model.installed ? html`<p class="hint muted">Download ${model.label} from
-        <a href=${`https://huggingface.co/${model.repo}`} target="_blank" rel="noopener">Hugging Face</a> · ${model.license}
+      ${model?.repo && !model.installed ? html`<p class="hint muted">${fr?"Télécharger":"Download"} ${model.label} ${fr?"depuis":"from"}
+        <a href=${`https://huggingface.co/${model.repo}`} target="_blank" rel="noopener">Hugging Face</a> · ${model.license} · ≈ ${model.estimated_mib} MiB RAM ${model.compatible===false||model.space===false?" · Insufficient resources":""}
       </p>` : nothing}
-      <p class="caption"><span>Actual and predicted ${this.draft.name ? this.draft.name.toLocaleLowerCase() : "values"}</span>
-        ${forecast ? html`<span>Forecast starts ${new Date(forecast.cutoff * 1000).toLocaleString(undefined,
+      <p class="caption"><span>${fr?"Mesures et prévisions":"Measurements and forecasts"}</span>
+        ${forecast ? html`<span>${fr?"Début":"Forecast starts"} ${new Date(forecast.cutoff * 1000).toLocaleString(this.hass?.language,
           { timeZone: forecast.timezone, dateStyle: "short", timeStyle: "short" })}</span>` : nothing}
       </p>
-      ${data && coverage?.available ? html`<local-forecast-chart
+      ${data && coverage?.available ? html`<local-forecast-chart .language=${this.hass?.language}
         .actual=${data.actual} .points=${forecast?.points ?? []} .unit=${unit}
         .timezone=${data.timezone} .cutoff=${forecast?.cutoff}
         .modelLabel=${forecast ? this.modelLabel(forecast.model) : ""}
         .dark=${!!this.hass?.themes?.darkMode}></local-forecast-chart>` :
-        html`<div class="empty">${data ? "No recorded data in this window. Try a different interval or entity." :
-          "Choose a target entity, then preview its history or run a forecast."}</div>`}
-      ${this.preview?.inputs.length ? html`<details><summary>Input coverage</summary>
+        html`<div class="empty">${data ? this.t("No recorded data in this window. Try a different interval or entity.") :
+          this.t("Choose a target entity, then preview its history or run a forecast.")}</div>`}
+      ${summary(forecast?.summary,unit,forecast?.timezone??"UTC",this.hass?.language)}
+      ${forecast?.nominal===false?html`<p class="notice">Fallback · ${forecast.reason}</p>`:nothing}
+      ${forecast?.adaptation?html`<div class="notice">
+        <strong>${this.modelLabel(forecast.model)}</strong> · ${this.hass?.language?.startsWith("fr")?"En observation":"Observing"} ·
+        ${this.modelLabel(forecast.adaptation.candidate.model)} · ${forecast.adaptation.days??0} ${this.hass?.language?.startsWith("fr")?"jours":"days"}
+        ${forecast.adaptation.gain!=null?html` · Δ ${forecast.adaptation.gain.toFixed(3)}`:nothing}
+        ${!forecast.adaptation.days?html`<p>${fr?"En attente des mesures pour comparer les deux modèles.":"Waiting for measurements to compare both models."}</p>`:nothing}
+        ${this.draft.weights.crossing && (forecast.adaptation.events??0)<3?html`<p>${fr?"Trop peu de franchissements pour valider la détection.":"Too few crossings to verify detection."}</p>`:nothing}
+        ${this.draft.expert?html`<p>${fr?"Retards":"Late"} · ${forecast.adaptation.late??0} · ${fr?"Échecs":"Failures"} · ${forecast.adaptation.failed??0} · ${forecast.queue_to_result_seconds??0} s</p>`:nothing}
+        ${forecast.adaptation.last_change?html`<p>Last gain · ${forecast.adaptation.last_change.gain.toFixed(3)} / ${forecast.adaptation.last_change.days} days</p>`:nothing}
+      </div>`:nothing}
+      ${forecast?.sources?.length?html`<details><summary>${fr?"Sources autorisées":"Approved inputs"}</summary>
+        ${this.draft.inputs.map((input,i)=>html`<p>${input.entity||"Forecast.Solar"} · ${fr?({missing:"indisponible",used:"utilisée",testing:"en observation",available:"disponible"} as Record<string,string>)[forecast.sources![i]]:forecast.sources![i]}</p>`)}
+      </details>`:nothing}
+      ${this.preview?.inputs.length ? html`<details><summary>${this.t("Input coverage")}</summary>
         <ul>${this.preview.inputs.map(input => html`<li>${input.name}: ${input.history} historical and ${input.future} future intervals</li>`)}</ul>
       </details>` : nothing}
       ${[...new Set([...(this.preview?.warnings ?? []), ...(this.selection?.warnings ?? [])])].map(warning =>
@@ -383,26 +402,29 @@ export class ForecastLab extends LitElement {
   }
 
   private comparison() {
+    const fr=this.hass?.language?.startsWith("fr");
     const results = this.evaluation;
-    const rows = results ? [...results.variants].sort((a, b) => (a.mae ?? Infinity) - (b.mae ?? Infinity)) : [];
+    const rows = results ? [...results.variants].sort((a, b) => (a.loss ?? Infinity) - (b.loss ?? Infinity)) : [];
     const amount = (value: number | null, suffix: string) =>
       value === null ? "—" : `${value.toLocaleString(undefined, { maximumFractionDigits: 2 })}${suffix}`;
     const percentage = (value: number | null) => amount(value === null ? null : 100 * value, "%");
     return html`<section class="box comparison">
-      <h3>Model comparison</h3>
-      ${results ? html`<p class="hint muted">${results.folds} historical cutoffs ·
-        ${results.common_count ? `${results.common_count} shared observations` : "No shared observations across every model"} ·
-        ${results.archived_input_folds ? `Archived future inputs in ${results.archived_input_folds} cutoffs` : "Historical inputs only"}</p>
+      <h3>${this.t("Model comparison")}</h3>
+      ${results ? html`<p class="hint muted">${results.folds} ${fr?"périodes historiques":"historical cutoffs"} ·
+        ${results.common_count ? `${results.common_count} ${fr?"mesures communes":"shared observations"}` : "No shared observations across every model"} ·
+        ${results.archived_input_folds ? `Archived future inputs in ${results.archived_input_folds} cutoffs` : (fr?"Historique seul":"Historical inputs only")}</p>
         <div class="metrics"><table>
-          <thead><tr><th>Model</th><th>MAE</th><th>WAPE</th><th>80% coverage</th><th>Runtime</th><th>Worker RSS</th></tr></thead>
-          <tbody>${rows.map((row, index) => html`<tr class=${index === 0 && results.common_count > 0 ? "best" : ""}>
+          <thead><tr><th>${this.t("Model")}</th><th>${this.t("Objective loss")}</th><th>MAE</th><th>WAPE</th><th>${this.t("80% coverage")}</th><th>${this.t("Runtime")}</th><th>${this.t("Worker RSS")}</th></tr></thead>
+          <tbody>${rows.map((row, index) => html`<tr class=${index === 0 && results.common_count > 0 && row.loss!=null ? "best" : ""}>
             <td>${this.modelLabel(row.model)}${row.use_inputs ? "" : " · target only"}
               ${row.error ? html`<small class="error"> · ${row.error}</small>` : nothing}</td>
-            <td>${amount(row.mae, results.unit ? " " + results.unit : "")}</td>
+            <td>${amount(row.loss??null,"")} · ${row.evaluated??0}/${results.folds}${Object.entries(row.objectives??{}).map(([k,v])=>html`<div><small>${k} · ${v.error.toFixed(2)} (×${this.draft.weights[k]} / ${this.draft.tolerances[k]??1} → ${v.contribution.toFixed(2)})</small></div>`)}${this.draft.weights.crossing&&row.events?html`<small>${Object.entries(row.events).map(([k,v])=>`${k} ${v}`).join(" · ")}</small>`:nothing}</td><td>${amount(row.mae, results.unit ? " " + results.unit : "")}</td>
             <td>${percentage(row.wape)}</td><td>${percentage(row.coverage)}</td>
             <td>${amount(row.runtime_seconds, " s")}</td><td>${amount(row.peak_rss_mb, " MiB")}</td>
           </tr>`)}</tbody>
-        </table></div>` : html`<p class="hint muted">Compare installed models and seasonal baselines using the selected entity’s recorded history.</p>`}
+        </table></div>` : html`<p class="hint muted">${this.t("Compare installed models and seasonal baselines using the selected entity’s recorded history.")}</p>`}
+      ${this.accuracy?.leads?.length?html`<details><summary>${this.t("MAE by lead time")}</summary>
+      ${this.accuracy.leads.map(l=>html`<div>+${l.minutes} min · ${l.mae.toFixed(2)} ${this.selection?.forecast?.unit} · n=${l.count}</div>`)}</details>`:nothing}
       ${this.accuracy?.count ? html`<p class="hint">Published forecasts · ${this.accuracy.count} scored intervals ·
         MAE ${amount(this.accuracy.mae, this.selection?.forecast?.unit ? " " + this.selection.forecast.unit : "")}</p>` : nothing}
     </section>`;
@@ -410,60 +432,68 @@ export class ForecastLab extends LitElement {
 
   render() {
     const selected = this.selection;
+    const fr=this.hass?.language?.startsWith("fr");
     const disabled = !!this.busy;
     const installed = this.models.some(model => model.id === this.modelId && model.installed);
     return html`
       <header><ha-menu-button .hass=${this.hass} .narrow=${this.narrow}></ha-menu-button><h1>Forecast Lab</h1></header>
       ${this.listing.projects.length ? html`<nav class="projects" aria-label="Forecast workspace">
-        <local-forecast-picker label="Saved project" .selection=${selected ? this.projectChoice(selected) : undefined}
+        <local-forecast-picker .label=${this.t("Saved project")} .selection=${selected ? this.projectChoice(selected) : undefined}
           .getChoices=${() => this.listing.projects.map(project => this.projectChoice(project))}
           .clearable=${false} .disabled=${disabled} @selection-change=${(event: CustomEvent<string>) => {
             const project = this.listing.projects.find(item => item.id === event.detail);
             if (project && project.id !== selected?.id) void this.perform("Opening project", () => this.select(project));
           }}></local-forecast-picker>
         <button ?disabled=${disabled || !selected} @click=${() => this.perform("Opening quick analysis", () => this.select())}>
-          <ha-icon icon="mdi:flask-outline"></ha-icon>Quick analysis
+          <ha-icon icon="mdi:flask-outline"></ha-icon>${this.t("Quick analysis")}
         </button>
       </nav>` : nothing}
       <main class=${selected ? "" : "draft"}>
         ${!this.listing.engines.length ? html`<div class="box full">
-          <h2>Connect a forecasting engine</h2>
+          <h2>${this.t("Connect a forecasting engine")}</h2>
           <p class="hint">Add the Local Forecast integration in <a href="/config/integrations/dashboard">Devices &amp; services</a> and pair your local engine.</p>
-          <button ?disabled=${disabled} @click=${() => this.load()}>Reload projects</button>
+          <button ?disabled=${disabled} @click=${() => this.load()}>${this.t("Reload projects")}</button>
           ${this.error ? html`<p class="error" role="alert">${this.error}</p>` : nothing}
         </div>` : html`<div class="workspace">
           <div class="toolbar">
-            <div class="project-title"><h2>${selected?.settings.name ?? "Quick analysis"}</h2>
-              ${selected ? html`<span class=${`status ${selected.status}`}>${statuses[selected.status] ?? selected.status}</span>` : nothing}
+            <div class="project-title"><h2>${selected?.settings.name ?? this.t("Quick analysis")}</h2>
+              ${selected ? html`<span class=${`status ${selected.status}`}>${this.t(statuses[selected.status] ?? selected.status)}</span>` : nothing}
             </div>
             <div class="buttons">
               <button class="primary" ?disabled=${disabled || !this.draft.target || !installed} @click=${this.run}>
-                <ha-icon icon="mdi:play"></ha-icon>Run forecast
+                <ha-icon icon="mdi:play"></ha-icon>${this.t("Run forecast")}
               </button>
               <button ?disabled=${disabled || !this.draft.target || !this.models.some(model => model.installed)} @click=${this.compare}>
-                <ha-icon icon="mdi:scale-balance"></ha-icon>Compare models
+                <ha-icon icon="mdi:scale-balance"></ha-icon>${this.t("Compare models")}
               </button>
             </div>
           </div>
-          ${!selected ? html`<p class="muted">Try a forecast or compare models here. Save a project to keep these settings and schedule updates.</p>`
-            : this.dirty ? html`<p class="muted">Runs use your edited settings. Save the project to apply them to scheduled forecasts.</p>` : nothing}
+          ${!selected ? html`<p class="muted">${this.t("Try a forecast or compare models here. Save a project to keep these settings and schedule updates.")}</p>`
+            : this.dirty ? html`<p class="muted">${this.t("Runs use your edited settings. Save the project to apply them to scheduled forecasts.")}</p>` : nothing}
           ${this.error || selected?.error ? html`<p class="notice error" role="alert">${this.error || selected?.error}</p>` : nothing}
           ${this.busy ? html`<div class="notice activity"><span role="status">${this.job?.message || this.busy}…</span>
             ${this.job?.id ? html`<button @click=${async () => {
               try { await this.call("cancel", { job_id: this.job?.id }); }
               catch (error) { this.error = errorMessage(error); }
-            }}>Cancel</button>` : nothing}
+            }}>${this.t("Cancel")}</button>` : nothing}
           </div>` : nothing}
           ${this.notice ? html`<p class="notice" role="status">${this.notice}</p>` : nothing}
           ${this.chart()}
           ${this.comparison()}
           ${selected ? html`<section class="box toolbar"><div>
-            <h3>Scheduled publishing</h3>
-            <p class="muted">${selected.settings.enabled ? `Updates every ${selected.settings.refresh_minutes} minutes.` : "Enable updates to use sensors and the Energy dashboard."}</p>
-          </div><button ?disabled=${disabled || this.dirty} @click=${this.publish}>${selected.settings.enabled ? "Pause" : "Publish forecast"}</button></section>` : nothing}
+            <h3>${this.t("Scheduled publishing")}</h3>
+            <p class="muted">${selected.settings.enabled ? `${fr?"Actualisation toutes les":"Updates every"} ${selected.settings.refresh_minutes} minutes.` : this.t("Enable updates to use sensors and the Energy dashboard.")}</p>
+          </div><button ?disabled=${disabled || this.dirty} @click=${this.publish}>${selected.settings.enabled ? "Pause" : this.t("Publish forecast")}</button></section>` : nothing}
+          ${selected?.previous&&!this.dirty?html`<button ?disabled=${disabled} @click=${()=>{
+            this.draft={...structuredClone(selected.previous!),enabled:selected.settings.enabled};
+            this.modelId=this.draft.model;
+            this.preview=this.forecast=this.evaluation=undefined;
+            this.notice=fr?"Vérifiez les sources puis enregistrez pour rétablir les réglages.":"Review the sources and save to restore these settings.";
+          }}>${fr?"Revoir les réglages précédents":"Review previous settings"}</button>`:nothing}
+          ${this.dirty?html`<button ?disabled=${disabled} @click=${()=>this.perform("Reloading",()=>this.select(selected))}>${fr?"Annuler les modifications":"Discard edits"}</button>`:nothing}
           ${selected?.entity_id ? html`<section class="box">
-            <details><summary>Dashboard card</summary><p class="hint">Add this YAML to a dashboard to show your published forecast sensor.</p>
-              <button @click=${this.copy} ?disabled=${disabled}>Copy card YAML</button><pre class="card-yaml">${this.yaml}</pre>
+            <details><summary>${this.t("Dashboard card")}</summary><p class="hint">${this.t("Add this YAML to a dashboard to show your published forecast sensor.")}</p>
+              <button @click=${this.copy} ?disabled=${disabled}>${this.t("Copy card YAML")}</button><pre class="card-yaml">${this.yaml}</pre>
             </details>
           </section>` : nothing}
         </div>

@@ -16,6 +16,7 @@
       }
     },
     "error": {
+      "incompatible": "Update Local Forecast Engine to the adaptive version.",
       "cannot_connect": "Could not connect to the local engine.",
       "invalid_auth": "The engine rejected the pairing token.",
       "different_engine": "This URL points to a different engine installation."
@@ -24,6 +25,7 @@
       "already_configured": "This engine is already paired.",
       "reconfigure_successful": "The connection was updated.",
       "manage_in_lab": "Open Forecast Lab to change this project.",
+      "incompatible": "Update Local Forecast Engine to the adaptive version.",
       "cannot_connect": "The Local Forecast engine did not respond.",
       "invalid_discovery": "The app discovery message was incomplete."
     }

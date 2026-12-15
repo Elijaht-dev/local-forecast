@@ -12,6 +12,8 @@ if len(sys.argv) > 1 and manifest["version"] != sys.argv[1].removeprefix("v"):
     raise SystemExit("The release tag and manifest version differ")
 if not (component / "frontend" / "forecast-lab.js").is_file():
     raise SystemExit("Build Forecast Lab with npm run build first")
+if not (component / "frontend" / "local-forecast-card.js").is_file():
+    raise SystemExit("Missing bundled dashboard card")
 output = root / "dist" / "local_forecast.zip"
 output.parent.mkdir(exist_ok=True)
 with ZipFile(output, "w", ZIP_DEFLATED) as archive:

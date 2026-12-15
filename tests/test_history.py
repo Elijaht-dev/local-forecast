@@ -55,6 +55,28 @@ class RecorderNormalization(TestCase):
         )
         self.assertEqual(result, [100.0, 150.0])
 
+    def test_interval_energy_does_not_repeat_missing_observations(self):
+        source = Source("sensor.test", "Wh", "interval")
+        self.assertEqual(
+            raw_buckets(
+                [state(-30, 20, "Wh"), state(0, 0.1, "kWh"), state(1800, 0, "Wh")],
+                source,
+                START,
+                START + 2700,
+                900,
+            ),
+            [100, None, 0],
+        )
+
+    def test_sparse_water_index_never_invents_zeroes(self):
+        source = Source("sensor.test", "L", "increasing")
+        self.assertEqual(
+            raw_buckets(
+                [state(0, 200, "L"), state(1800, 211, "L")], source, START, START + 2700, 900
+            ),
+            [None, None, None],
+        )
+
     def test_statistics_do_not_move_a_gap_into_the_next_bucket(self):
         source = Source("sensor.test", "Wh", "increasing")
         result = stat_buckets(

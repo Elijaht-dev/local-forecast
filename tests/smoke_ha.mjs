@@ -136,11 +136,12 @@ async function seed(send, access) {
 }
 
 async function publish(lab, id) {
+  const old = (await lab("project", {project_id:id})).forecast?.id;
   await lab("enable", {project_id: id, enabled: true});
   let saved;
   for (let attempt = 0; attempt < 60; attempt += 1) {
     saved = await lab("project", {project_id: id});
-    if (saved.status === "ready" && saved.entity_id) break;
+    if (saved.status === "ready" && saved.entity_id && saved.forecast?.id !== old) break;
     assert(!saved.error, saved.error);
     await sleep(1000);
   }
@@ -201,8 +202,9 @@ try {
   assert.equal(moduleResponse.status, 200, "The installed release must serve the panel module");
   assert((await moduleResponse.text()).includes("local-forecast-lab"));
   await seed(send, access);
+  const offline=process.env.LF_OFFLINE==="1";
   const settings = {
-    name: "Solar production", target: "sensor.qa_solar_power", model: "timestral-5m",
+    name: offline?"Solar production":"Solar neural", target: "sensor.qa_solar_power", model: offline?"auto":"timestral-5m", threshold:200, minutes:60, weights:{total:1},
     step_minutes: 60, horizon_hours: 48, history_days: 28, refresh_minutes: 60, mode: "auto",
     solar: true, enabled: false,
     inputs: [{kind: "attribute", entity: "sensor.qa_weather_outlook", attribute: "outlook", history_entity: "sensor.qa_outdoor_temperature"}],
@@ -237,7 +239,8 @@ try {
     /observed 15-minute intervals/);
   await assert.rejects(quick("run", {project: {...hourlyOnly, step_minutes: 15}}), /observed 15-minute intervals/);
   const saved = await publish(lab, id);
-  assert(saved.forecast.points.some(point => point.p90 > point.p10), "Expected model quantiles");
+  assert(saved.forecast.summary.windows && saved.forecast.summary.total !== null);
+  if (!offline) assert(saved.forecast.points.some(point => point.p90 > point.p10), "Expected model quantiles");
   const registry = await send("config/entity_registry/list");
   const statusSensor = registry.find(entry => entry.platform === "local_forecast" && entry.unique_id === `${id}_status`);
   assert(statusSensor, "Expected a registered diagnostic status sensor");
@@ -245,10 +248,12 @@ try {
   assert.equal(status.state, "ready");
   const card = await send("local_forecast/card", {entity_id: saved.entity_id});
   assert.equal(card.forecast.id, saved.forecast.id);
+  assert.equal(status.attributes.publication_id,saved.forecast.id);
+  assert(!("adaptation" in card.forecast));
   if (process.env.LF_TEST_CARD === "1") {
-    const resourceUrl = "/local/local-forecast-card.js";
+    const resourceUrl = "/local_forecast_static/local-forecast-card.js";
     const resources = await send("lovelace/resources");
-    if (!resources.some(resource => resource.url === resourceUrl)) {
+    if (process.env.LF_MANUAL_RESOURCE && !resources.some(resource => resource.url === resourceUrl)) {
       await send("lovelace/resources/create", {res_type: "module", url: resourceUrl});
     }
     const path = "forecast-qa";
@@ -266,6 +271,7 @@ try {
     method: "POST", access, body: {entity_id: saved.entity_id},
   });
   assert.equal(response.service_response.forecast.id, saved.forecast.id);
+  assert.deepEqual(response.service_response.forecast.summary.windows,card.forecast.summary.windows);
   const info = await send("energy/info");
   assert(info.solar_forecast_domains.includes("local_forecast"));
   const baselineSettings = {...settings, name: "Solar baseline", model: "previous-week", inputs: []};
@@ -294,7 +300,7 @@ try {
   assert.notEqual(refreshed.forecast?.id, saved.forecast.id, "Refresh must issue a new forecast");
 
   const evaluation = await finishJob(project, await project("backtest", {variants: [
-    {model: "timestral-5m"}, {model: "previous-week"},
+    {model: offline?"ridge":"timestral-5m"}, {model: "previous-week"},
   ], folds: 2}));
   assert(evaluation.common_count > 0 && evaluation.archived_input_folds === 0);
   assert.deepEqual(await project("evaluation"), evaluation, "Backtests should remain readable after the job finishes");

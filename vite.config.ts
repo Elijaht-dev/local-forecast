@@ -6,8 +6,8 @@ export default defineConfig({
     outDir: "custom_components/local_forecast/frontend",
     emptyOutDir: true,
     target: "es2022",
-    lib: { entry: "src/lab.ts", formats: ["es"], fileName: () => "forecast-lab.js" },
+    lib: { entry: { "forecast-lab": "src/lab.ts", "local-forecast-card": "src/card.ts" }, formats: ["es"], fileName: (_, name) => `${name}.js` },
     minify: "esbuild",
-    rollupOptions: { output: { inlineDynamicImports: true } },
+    rollupOptions: { output: { chunkFileNames: "shared-[hash].js" } },
   },
 });

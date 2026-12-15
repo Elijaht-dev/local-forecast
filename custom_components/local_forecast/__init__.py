@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.components.panel_custom import async_register_panel
 from homeassistant.config_entries import ConfigEntry
@@ -15,7 +16,7 @@ from .client import Engine
 from .const import DOMAIN, PANEL, VERSION
 from .runtime import DomainData, Project
 
-PLATFORMS = [Platform.SENSOR]
+PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
@@ -28,6 +29,7 @@ async def async_setup(hass: HomeAssistant, _config: dict) -> bool:
             ),
         ]
     )
+    add_extra_js_url(hass, f"/local_forecast_static/local-forecast-card.js?v={VERSION}")
     await async_register_panel(
         hass,
         PANEL,

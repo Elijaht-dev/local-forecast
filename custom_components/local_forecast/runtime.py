@@ -10,13 +10,18 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from time import time
 
+import probatio as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.storage import Store
 
 from .client import Engine, EngineError
+from .const import DEFAULT_PROJECT
 from .dataset import build_dataset, config_key, key_of, source_for
-from .project import resolve
+from .objectives import summarize
+from .project import PROJECT, resolve
 from .solar import current_solar
 
 LOGGER = logging.getLogger(__name__)
@@ -29,13 +34,31 @@ class DomainData:
     projects: dict[str, Project] = field(default_factory=dict)
 
 
+def project_settings(raw: dict) -> dict:
+    """Open compatible, paused beta projects in memory until the next explicit save."""
+    if "weights" in raw:
+        return raw
+    if raw.get("enabled") is False and raw.get("inputs") == [] and raw.get("target"):
+        try:
+            return PROJECT({**DEFAULT_PROJECT, **raw, "expert": True})
+        except vol.Invalid:
+            pass
+    raise ConfigEntryError(
+        "Legacy beta project preserved. Recreate it in Forecast Lab after backing up Home Assistant."
+    )
+
+
 class Project:
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry, state: DomainData) -> None:
         self.hass = hass
         self.entry = entry
         self.state = state
-        self.settings = entry.data["project"]
+        self.settings = project_settings(entry.data["project"])
         self.key = config_key(self.settings)
+        self.cache = Store(hass, 1, f"local_forecast.{entry.entry_id}")
+        self._summary_cache = None
+        self.published_mae = None
+        self.track_accuracy = False
         self.result: dict | None = None
         self.error: str | None = None
         self.warnings: list[str] = []
@@ -86,7 +109,7 @@ class Project:
         return result if result["series_key"] == identity else None
 
     @property
-    def usable(self) -> bool:
+    def valid(self) -> bool:
         result = self.current
         return bool(
             self.enabled
@@ -96,16 +119,58 @@ class Project:
         )
 
     @property
+    def nominal(self):
+        return bool(
+            self.valid
+            and not self.error
+            and self.current.get("nominal", False)
+            and time() - self.current["issued_at"] <= 120 * self.settings["refresh_minutes"]
+        )
+
+    @property
+    def usable(self):
+        return self.valid and (not self.settings.get("strict") or self.nominal)
+
+    @property
+    def reason(self):
+        if not self.valid:
+            return self.status
+        if self.error or self.status == "stale":
+            return "stale"
+        return self.current.get("reason")
+
+    def summary(self):
+        if not self.usable:
+            return {}
+        result = self.current
+        now = int(time())
+        key = (result["id"], now)
+        if not self._summary_cache or self._summary_cache[0] != key:
+            actual = result.get("actual", [])
+            value = summarize(
+                result["points"],
+                result["step_minutes"] * 60,
+                result.get("rule", {}),
+                now,
+                actual[-1]["value"] if actual else None,
+                result["unit"],
+                result["timezone"],
+                result["cutoff"],
+            )
+            self._summary_cache = key, value
+        return self._summary_cache[1]
+
+    @property
     def status(self) -> str:
         if not self.enabled:
             return "paused"
-        if self.usable:
+        if self.valid:
             if (
                 self.error
                 or time() - self.current["issued_at"] > 120 * self.settings["refresh_minutes"]
             ):
                 return "stale"
-            return "ready"
+            return "ready" if self.current.get("nominal", False) else "fallback"
         if self.current:
             return "expired"
         if self.task and not self.task.done():
@@ -137,12 +202,34 @@ class Project:
             self.refresh()
         self.notify()
 
+    async def delivered(self):
+        result = self.result
+        if result and result.get("confirm_delivery") and not result.get("delivered_at"):
+            self.notify()
+            with suppress(EngineError):
+                ack = await self.engine.request(
+                    "POST", f"/projects/{self.id}/delivered/{result['id']}"
+                )
+                result.update(ack)
+
     async def restore(self) -> None:
+        with suppress(Exception):
+            cached = await self.cache.async_load()
+            if cached and cached.get("config_key") == self.key and not self.result:
+                self.result = cached
+                self.error = "Checking engine availability"
+                self.notify()
         try:
             result = await self.engine.request("GET", f"/projects/{self.id}/forecast")
-            if result and (not self.result or result["issued_at"] >= self.result["issued_at"]):
+            if (
+                result
+                and result.get("config_key") == self.key
+                and (not self.result or result["issued_at"] >= self.result["issued_at"])
+            ):
+                self.error = None
                 self.result = result
                 if self.usable:
+                    await self.delivered()
                     self.next_run = max(
                         self.next_run, result["issued_at"] + self.settings["refresh_minutes"] * 60
                     )
@@ -181,8 +268,17 @@ class Project:
                     self.job = await engine.request("GET", f"/jobs/{job_id}")
             if self.job["state"] != "succeeded":
                 raise EngineError(self.job.get("error") or "The forecast job was cancelled")
-            self.result = {**self.job["result"], "id": job_id}
+            if self.job["result"]["config_key"] != self.key:
+                raise EngineError("Obsolete configuration")
+            self.result = {**self.job["result"], "id": job_id, "available_at": int(time())}
             self.error = None
+            self.cache.async_delay_save(lambda: self.result, 2)
+            await self.delivered()
+            if self.track_accuracy:
+                with suppress(EngineError):
+                    self.published_mae = (
+                        await self.engine.request("GET", f"/projects/{self.id}/accuracy")
+                    ).get("mae")
         except asyncio.CancelledError:
             raise
         except (EngineError, ValueError, TimeoutError) as error:
@@ -205,14 +301,27 @@ class Project:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    def public_result(self) -> dict:
-        result = self.current
+    def public_result(self, *, admin=False) -> dict:
+        result = {**self.current, "summary": self.summary()} if self.usable else None
+        if result and not admin:
+            for private_key in (
+                "inputs",
+                "used_keys",
+                "adaptation",
+                "config_key",
+                "series_key",
+                "peak_rss_mb",
+                "sources",
+            ):
+                result.pop(private_key, None)
         if result and result["solar"]:
             result = {**result, "solar": self.solar_view(result)}
         return {
             "status": self.status,
-            "error": self.error,
-            "warnings": self.warnings,
+            "forecast_nominal": self.nominal,
+            "forecast_reason": self.reason,
+            "error": self.error if admin else None,
+            "warnings": self.warnings if admin else [],
             "forecast": result,
         }
 
